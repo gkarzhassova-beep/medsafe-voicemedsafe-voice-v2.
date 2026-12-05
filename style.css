@@ -177,3 +177,12 @@ select{width:100%;font:16px Manrope,system-ui,sans-serif;color:var(--ink);backgr
 
 .pclose{border:1px solid var(--line);background:none;color:var(--muted);font:700 14px Manrope,system-ui,sans-serif;padding:8px 14px;border-radius:99px;cursor:pointer;min-height:40px}
 .pclose:hover,.pclose:focus-visible{color:var(--red);border-color:var(--red);outline:none}
+
+/* Проверка и редактирование */
+.review-state{display:table;padding:5px 10px;border-radius:9px;font-weight:700;background:#fff3cd;color:#795900}
+.review-state.checked{background:#dcfce7;color:#166534}
+.review-state.edited{background:#dbeafe;color:#1e40af}
+.review-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.review-box small{display:block;margin-top:10px}
+.review-plan-row{padding:12px;border:1px solid var(--line);border-radius:12px;margin-bottom:12px}
+.review-plan-row label{display:block;margin-bottom:8px}

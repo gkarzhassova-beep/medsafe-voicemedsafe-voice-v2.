@@ -22,7 +22,7 @@ const seedDB = () => {
 let DB = seedDB();
 try { const saved = JSON.parse(localStorage.getItem(KEY)); if (saved && Array.isArray(saved.patients)) DB = saved; } catch {}
 let S = DB.patients.find(p => p.id === DB.currentId) || null;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch {} };
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(DB)); return true; } catch { return false; } };
 const maskIin = i => String(i || '').replace(/^(\d{6})\d{4}(\d{2})$/, '$1••••$2');
 const shortName = n => { const w = String(n || '').trim().split(/\s+/); return w.length > 1 ? `${w[0]} ${w[1][0]}.` : (w[0] || 'Без имени'); };
 
@@ -154,13 +154,51 @@ const cardForAI = () => {
   return Object.fromEntries(Object.entries(S.card).map(([k, v]) => [k, strip(v)]));
 };
 
+// ===== Проверка заключений (учебный прототип) =====
+const reviewLabels = { pending: 'Ожидает проверки', checked: 'Проверено врачом', edited: 'Изменено врачом' };
+function reviewHTML(kind, text, state) {
+  return `<div class="summary review-box" data-review="${kind}"><b>Предварительное заключение (${aiMode === 'demo' ? 'демо' : 'ИИ'})</b>
+    <p class="review-state ${state}">${reviewLabels[state] || reviewLabels.pending}</p><p class="review-text">${esc(text)}</p>
+    <div class="row"><button class="btn ghost sm" data-review-act="edit">Редактировать</button><button class="btn ghost sm" data-review-act="check">Подтвердить</button></div>
+    <small>Учебный прототип. Не является медицинским назначением.</small></div>`;
+}
+function storeResult(kind, res, anonymized) {
+  S.reviews ||= {};
+  S.reviews[kind] = { result: JSON.parse(JSON.stringify(res)), anonymized, text: res.summary || 'Готово.', state: 'pending', mode: aiMode };
+}
+function renderReview(kind) {
+  const r = S?.reviews?.[kind], el = $(kind === 'visit' ? 'visitResult' : 'labResult');
+  if (!r) return;
+  el.className = 'result';
+  const res = r.result;
+  const body = kind === 'visit' ? anonHTML(r.anonymized) + resultHTML(res) : (res.labs?.length ? labsTable(res.labs) : '<p>Показатели не найдены.</p>') + (res.risks || []).map(riskHTML).join('') + '<div class="row"><button class="btn ghost" data-go="card">Проверить в медкарте</button><button class="btn ghost" data-go="reminders">Напоминания</button></div>';
+  el.innerHTML = reviewHTML(kind, r.text, r.state).replace(aiMode === 'demo' ? '(демо)' : '(ИИ)', r.mode === 'demo' ? '(демо)' : '(ИИ)') + body;
+}
+function persistReview(kind, next) {
+  const old = S.reviews[kind]; S.reviews[kind] = next;
+  if (!save()) { S.reviews[kind] = old; toast('Не удалось сохранить изменения'); return; }
+  renderReview(kind); toast('Изменения успешно сохранены');
+}
+for (const kind of ['visit', 'lab']) {
+  $(kind === 'visit' ? 'visitResult' : 'labResult').addEventListener('click', e => {
+    const b = e.target.closest('[data-review-act]'), r = S?.reviews?.[kind];
+    if (!b || !r) return;
+    const box = b.closest('[data-review]');
+    switch (b.dataset.reviewAct) {
+      case 'edit': box.innerHTML = `<label>Исправить заключение<textarea rows="5">${esc(r.text)}</textarea></label><div class="row"><button class="btn primary sm" data-review-act="save">Сохранить</button><button class="btn ghost sm" data-review-act="cancel">Отмена</button></div>`; box.querySelector('textarea').focus(); break;
+      case 'cancel': renderReview(kind); break;
+      case 'check': persistReview(kind, {...r, state: r.state === 'edited' ? 'edited' : 'checked'}); break;
+      case 'save': { const text = box.querySelector('textarea').value.trim(); if (!text) { toast('Введите заключение'); return; } persistReview(kind, {...r, text, state: text !== r.text ? 'edited' : r.state}); break; }
+    }
+  });
+}
+
 // ===== Отрисовка результата =====
 function resultHTML(res) {
   const list = (title, arr) => arr && arr.length ? `<div class="sec"><h4>${title}</h4>${arr.map(t => `<div class="item pending"><span class="txt">${esc(t)}</span></div>`).join('')}</div>` : '';
   const rx = res.prescriptions?.length ? `<div class="sec"><h4>Назначения</h4>${res.prescriptions.map(p => `<div class="item pending"><span class="txt"><b>${esc(p.name)}</b> ${esc(p.dose)} · ${esc(p.schedule)}</span></div>`).join('')}</div>` : '';
   const risks = res.risks?.length ? `<div class="sec"><h4>Риски</h4>${res.risks.map(riskHTML).join('')}</div>` : '';
-  return `<div class="summary"><b>ИИ:</b> ${esc(res.summary || 'Готово.')}</div>
-    ${list('Жалобы', res.complaints)}${list('Анамнез', res.anamnesis)}${rx}${list('Заметки', res.notes)}${risks}
+  return `${list('Жалобы', res.complaints)}${list('Анамнез', res.anamnesis)}${rx}${list('Заметки', res.notes)}${risks}
     <div class="row"><button class="btn ghost" data-go="card">Проверить в медкарте</button><button class="btn ghost" data-go="risks">Все риски</button></div>`;
 }
 const anonHTML = a => a ? `<details class="anon"><summary>Обезличено перед отправкой в ИИ: скрыто ${a.removed} ${a.removed === 1 ? 'фрагмент' : 'фрагм.'}</summary><p>${esc(a.text)}</p></details>` : '';
@@ -268,6 +306,7 @@ function openPatient(id) {
   $('labResult').className = 'result empty'; $('labResult').textContent = 'Пока анализов нет.';
   labFile = null; $('fileName').textContent = 'Выберите файл или перетащите сюда'; $('processLab').disabled = true;
   renderAll();
+  if (S) { renderReview('visit'); renderReview('lab'); }
   if (S) { toast('Открыта карта: ' + shortName(S.patient.name)); go('visit'); }
 }
 $('pSearch').addEventListener('input', renderPatients);
@@ -325,11 +364,13 @@ $('processVisit').addEventListener('click', async () => {
   const text = $('visitText').value.trim();
   if (!text) { toast('Сначала запишите или введите текст приёма'); return; }
   if (recording) rec.stop();
+  const owner = S;
   const btn = $('processVisit'); btn.disabled = true;
   loading($('visitResult'), 'ИИ разбирает запись и проверяет риски…');
   try {
     const { result: res, anonymized } = await callAI({ mode: 'visit', text, patient: patientForAI(), card: cardForAI() });
-    $('visitResult').innerHTML = anonHTML(anonymized) + resultHTML(res);
+    if (S !== owner) { btn.disabled = false; return; }
+    storeResult('visit', res, anonymized); renderReview('visit');
     merge(res); toast('Данные добавлены в медкарту, проверьте их');
   } catch (e) { $('visitResult').innerHTML = `<div class="risk high"><b>Не получилось</b>${esc(e.message)}</div>`; }
   btn.disabled = false;
@@ -370,14 +411,14 @@ $('sampleLab').addEventListener('click', () => {
 
 $('processLab').addEventListener('click', async () => {
   if (!labFile) return;
+  const owner = S;
   const btn = $('processLab'); btn.disabled = true;
   loading($('labResult'), 'ИИ читает анализ и сравнивает с нормой…');
   try {
     const data = await toB64(labFile);
     const { result: res } = await callAI({ mode: 'lab', file: { mimeType: labFile.type, data }, patient: patientForAI(), card: cardForAI() });
-    $('labResult').innerHTML = `<div class="summary"><b>ИИ:</b> ${esc(res.summary || 'Готово.')}</div>` + (res.labs?.length ? labsTable(res.labs) : '<p class="muted">Показатели не найдены.</p>') +
-      (res.risks?.length ? `<div class="sec"><h4>Риски</h4>${res.risks.map(riskHTML).join('')}</div>` : '') +
-      '<div class="row"><button class="btn ghost" data-go="card">Проверить в медкарте</button><button class="btn ghost" data-go="reminders">Напоминания</button></div>';
+    if (S !== owner) { btn.disabled = false; return; }
+    storeResult('lab', res); renderReview('lab');
     merge(res); toast('Показатели добавлены в медкарту');
   } catch (e) { $('labResult').innerHTML = `<div class="risk high"><b>Не получилось</b>${esc(e.message)}</div>`; }
   btn.disabled = false;
@@ -459,7 +500,7 @@ const pendingCount = () => SECTIONS.reduce((n, [k]) => n + S.card[k].filter(i =>
 function renderPlan() {
   const v = $('planView'), p = S.plan;
   if (!p) { v.innerHTML = '<div class="result empty">Плана пока нет. Подтвердите карту и нажмите «Сформировать план».</div>'; return; }
-  v.innerHTML = `<div class="summary"><b>ИИ:</b> ${esc(p.summary)}</div>
+  v.innerHTML = `<div class="summary"><b>Предварительный план</b><p class="review-state ${p.reviewState || 'pending'}">${reviewLabels[p.reviewState] || reviewLabels.pending}</p>${esc(p.summary)}<p><small>Учебный прототип. Требует проверки специалистом.</small></p><div class="row"><button class="btn ghost sm" id="editPlan">Редактировать рекомендации</button><button class="btn ghost sm" id="checkPlan">Подтвердить план</button></div></div>
     ${p.medications?.length ? `<h3>Лекарства</h3><table class="stack"><thead><tr><th>Препарат</th><th>Как принимать</th><th>Сколько</th><th>Важно</th></tr></thead><tbody>${p.medications.map(m => `<tr><td data-l="Препарат"><b>${esc(m.name)}</b></td><td data-l="Как принимать">${esc(m.schedule)}</td><td data-l="Сколько">${esc(m.duration)}</td><td data-l="Важно">${esc(m.note)}</td></tr>`).join('')}</tbody></table>` : ''}
     ${p.checkpoints?.length ? `<h3>Контрольные точки</h3>${p.checkpoints.map(c => `<div class="rem"><span><span class="when">${esc(c.when)}</span><br>${esc(c.what)}</span></div>`).join('')}` : ''}
     ${p.redFlags?.length ? `<h3>Красные флаги: срочно к врачу, если</h3><div class="risk high">${p.redFlags.map(f => `• ${esc(f)}`).join('<br>')}</div>` : ''}
@@ -471,13 +512,25 @@ $('makePlan').addEventListener('click', async () => {
   const total = SECTIONS.reduce((m, [k]) => m + S.card[k].length, 0);
   if (!total) { $('planView').innerHTML = '<div class="result empty">Карта пустая. Сначала запишите приём или загрузите анализ.</div>'; return; }
   if (n) { $('planView').innerHTML = `<div class="risk medium"><b>Сначала подтвердите карту</b>Не проверено пунктов: ${n}. План строится только по данным, которые подтвердил человек.<div class="row"><button class="btn ghost sm" data-go="card">Открыть медкарту</button></div></div>`; return; }
+  const owner = S;
   const btn = $('makePlan'); btn.disabled = true;
   loading($('planView'), 'ИИ составляет план сопровождения…');
-  try { const { result } = await callAI({ mode: 'plan', patient: patientForAI(), card: cardForAI() }); S.plan = result; save(); renderPlan(); toast('План готов'); }
+  try { const { result } = await callAI({ mode: 'plan', patient: patientForAI(), card: cardForAI() }); if (S !== owner) { btn.disabled = false; return; } S.plan = {...JSON.parse(JSON.stringify(result)), reviewState: 'pending'}; save(); renderPlan(); toast('План готов'); }
   catch (e) { $('planView').innerHTML = `<div class="risk high"><b>Не получилось</b>${esc(e.message)}</div>`; }
   btn.disabled = false;
 });
 $('planView').addEventListener('click', async e => {
+  if (!S?.plan) return;
+  const b = e.target.closest('button'); if (!b) return;
+  const v = $('planView');
+  const item = c => `<div class="review-plan-row"><label>Когда<input data-when value="${esc(c.when)}"></label><label>Рекомендация<textarea data-what rows="2">${esc(c.what)}</textarea></label><button class="btn ghost sm" data-remove-plan>Удалить пункт</button></div>`;
+  const commit = next => { const old = S.plan; S.plan = next; if (!save()) { S.plan = old; toast('Не удалось сохранить изменения'); return; } renderPlan(); toast('Изменения успешно сохранены'); };
+  if (b.id === 'editPlan') { v.innerHTML = `<h3>Редактирование контрольных точек</h3><p class="muted">Лекарства, предупреждения о рисках и напоминания остаются без изменений.</p><div id="planRows">${(S.plan.checkpoints || []).map(item).join('')}</div><div class="row"><button class="btn ghost sm" id="addPlanRow">Добавить пункт</button><button class="btn primary sm" id="savePlan">Сохранить</button><button class="btn ghost sm" id="cancelPlan">Отмена</button></div>`; return; }
+  if (b.id === 'addPlanRow') { $('planRows').insertAdjacentHTML('beforeend', item({when:'',what:''})); return; }
+  if (b.hasAttribute('data-remove-plan')) { b.closest('.review-plan-row').remove(); return; }
+  if (b.id === 'cancelPlan') { renderPlan(); return; }
+  if (b.id === 'checkPlan') { commit({...S.plan, reviewState: S.plan.reviewState === 'edited' ? 'edited' : 'checked'}); return; }
+  if (b.id === 'savePlan') { const checkpoints = [...v.querySelectorAll('.review-plan-row')].map(row => ({when:row.querySelector('[data-when]').value.trim(),what:row.querySelector('[data-what]').value.trim()})); if (checkpoints.some(c=>!c.what || !c.when)) { toast('Заполните время и рекомендацию'); return; } commit({...S.plan, checkpoints, reviewState: JSON.stringify(checkpoints) !== JSON.stringify(S.plan.checkpoints || []) ? 'edited' : (S.plan.reviewState || 'pending')}); return; }
   if (e.target.id === 'planRem') {
     S.plan.reminders.forEach(r => { if (!S.reminders.some(x => x.title === r.title)) S.reminders.push({ id: uid(), title: r.title, when: r.when, done: false }); });
     save(); renderReminders(); toast('Напоминания добавлены');
@@ -537,6 +590,7 @@ $('resetAll').addEventListener('click', () => {
 
 // ===== Старт =====
 renderAll();
+if (S) { renderReview('visit'); renderReview('lab'); }
 renderKB();
 checkAI();
 const start = location.hash.slice(1);
